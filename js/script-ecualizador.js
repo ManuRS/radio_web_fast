@@ -61,7 +61,7 @@ const EQ_NORMALIZACION = {
   objetivo: -16,   // dB (RMS): nivel al que se lleva todo lo que llega
   subidaMax: 24,   // dB: lo máximo que se sube una emisora floja
   bajadaMax: 8,    // dB: lo máximo que se baja una emisora muy alta
-  tau: 8,          // s: lo que tarda en adaptarse el nivel medido
+  tau: 30,         // s: lo que tarda en adaptarse el nivel medido (con menos, sigue las subidas y bajadas de la música: bombeo)
   silencio: -55    // dB: por debajo de esto se considera silencio y no cuenta
 };
 
@@ -117,6 +117,7 @@ const Ecualizador = (() => {
       pow: recordado ? Math.pow(10, memoria / 10) : null,
       cuenta: 0,
       seguro: recordado,
+      recordado,
       ultimo: 0,
       registrado: 0,
       guardado: 0    // cada emisora lleva su cuenta: con una común, de dos que suenan a la vez solo se guardaba la primera
@@ -155,12 +156,14 @@ const Ecualizador = (() => {
 
       if (aDb(p) >= EQ_NORMALIZACION.silencio) {
         const ahora = performance.now();
-        const dt = n.ultimo ? (ahora - n.ultimo) / 1000 : 0.25;
+        // dt con tope: tras un silencio largo, la primera medida no puede pesar como si llevara todo ese tiempo
+        const dt = n.ultimo ? Math.min(1, (ahora - n.ultimo) / 1000) : 0.25;
         n.ultimo = ahora;
         n.cuenta++;
         n.pow = n.pow === null
           ? p
-          : n.pow + (p - n.pow) * Math.max(Math.min(dt / EQ_NORMALIZACION.tau, 1), 1 / (n.cuenta + 1));
+          // sin nivel recordado, los primeros segundos se promedian deprisa; con él, se parte de lo recordado
+          : n.pow + (p - n.pow) * Math.max(dt / EQ_NORMALIZACION.tau, n.recordado ? 0 : 1 / (n.cuenta + 1));
         if (n.cuenta >= 12) n.seguro = true;   // unos 3 s de audio medido
       }
 
