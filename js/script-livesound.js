@@ -33,9 +33,21 @@
 /********************************
  * Configuración
  ********************************/
-// Tras un tirón de la red llega de golpe lo atrasado: con 6 s se reconectaba (otro corte) con el móvil bloqueado
+// Último recurso contra el retraso: con más búfer que esto se reconecta (lo normal es recuperarlo acelerando, ver LIVE_SPEED)
 const BUFFER_AHEAD_LIMIT_SECONDS = 12;
-const BUFFER_CHECK_INTERVAL_MS = 10000;
+const BUFFER_CHECK_INTERVAL_MS = 1000;
+
+// Colchón (MP3 / AAC, no HLS, que lleva su propio búfer): con el móvil bloqueado la red llega a rachas. Si el búfer se vacía, se
+// espera a tener CUSHION_SECONDS de audio por delante antes de seguir (velocidad 0, sin pausar: la notificación no se entera).
+// Así un tirón es un solo corte y no una racha de microcortes sonando al límite.
+const CUSHION_SECONDS = 3;
+const CUSHION_WAIT_MS = 6000;   // espera máxima por él
+
+// Un retraso pequeño sobre el normal (el menor visto en la conexión, sin bajar del colchón) se recupera sonando un 3 % más
+// rápido, sin cambiar el tono, como una app nativa
+const LIVE_SPEED = 1.03;
+const LIVE_SPEED_SLACK_SECONDS = 1;    // se acelera si el retraso supera el normal en más de esto
+const LIVE_SPEED_DONE_SECONDS = 0.3;   // y se vuelve a la velocidad normal al quedar a menos de esto
 
 // La espera crece con cada intento fallido (el último valor se repite)
 // y vuelve a empezar cuando el sonido se recupera
@@ -1067,6 +1079,8 @@ function createLiveSound(options = {}) {
 
     // Eliminar el recurso anterior y forzar una carga limpia.
     audio.pause();
+    endCushion(audio);
+    audio.__lagMin = Infinity;   // retraso normal de esta conexión (se mide de nuevo)
     audio.removeAttribute("src");
     audio.load();
 
@@ -1212,6 +1226,60 @@ function createLiveSound(options = {}) {
    * Monitor de búfer para MP3 / AAC
    ********************************/
 
+  function bufferAheadOf(audio) {
+    try {
+      const b = audio.buffered;
+      return b && b.length ? Math.max(0, b.end(b.length - 1) - audio.currentTime) : 0;
+    } catch (error) {
+      return 0;
+    }
+  }
+
+  // Vuelve a la velocidad normal (fin del colchón o de la recuperación)
+  function endCushion(audio) {
+    clearInterval(audio.__cushionTimer);
+    audio.__cushionTimer = null;
+    if (!audio.__holding && !audio.__speeding) return;
+    audio.__holding = audio.__speeding = false;
+    audio.playbackRate = 1;
+  }
+
+  function holdForCushion(audio) {
+    if (
+      !isPlaybackRequested(audio) || audio.__holding || audio.paused ||
+      audio.currentTime < 1 ||                       // al empezar a sonar no se aplica
+      isHlsSource(getStreamSrc(audio)) || eqParado(audio)
+    ) return;
+    audio.__holding = true;
+    audio.__speeding = false;
+    const desde = Date.now();
+    audio.playbackRate = 0;
+    console.log(`Búfer vacío: se espera a tener ${CUSHION_SECONDS} s de audio.`);
+    audio.__cushionTimer = setInterval(() => {
+      if (
+        isPlaybackRequested(audio) && !audio.paused &&
+        bufferAheadOf(audio) < CUSHION_SECONDS && Date.now() - desde < CUSHION_WAIT_MS
+      ) return;
+      endCushion(audio);
+    }, 100);
+  }
+
+  // Pegado al directo (cada segundo): un retraso pequeño se recupera acelerando un poco
+  function liveTick(audio, bufferAhead) {
+    if (audio.__holding) return;
+    if (bufferAhead > 0) audio.__lagMin = Math.min(audio.__lagMin ?? Infinity, bufferAhead);
+    const base = Math.max(CUSHION_SECONDS, Number.isFinite(audio.__lagMin) ? audio.__lagMin : 0);
+    const over = bufferAhead - base;
+    if (!audio.__speeding && over > LIVE_SPEED_SLACK_SECONDS) {
+      audio.__speeding = true;
+      audio.playbackRate = LIVE_SPEED;
+      console.log(`Retraso de ${over.toFixed(1)} s: se recupera acelerando.`);
+    } else if (audio.__speeding && over <= LIVE_SPEED_DONE_SECONDS) {
+      endCushion(audio);
+      console.log("De vuelta en el directo.");
+    }
+  }
+
   function startBufferMonitor(audio) {
     clearBufferMonitor();
 
@@ -1246,9 +1314,7 @@ function createLiveSound(options = {}) {
         return;
       }
 
-      console.debug(
-        `Búfer por delante: ${bufferAhead.toFixed(2)} segundos`
-      );
+      liveTick(audio, bufferAhead);
 
       // Es una heurística, no una medición real del retraso FM.
       if (bufferAhead > BUFFER_AHEAD_LIMIT_SECONDS) {
@@ -1544,6 +1610,9 @@ function createLiveSound(options = {}) {
     audio.addEventListener("ended", () => {
       reconnectAudio(audio, "fin inesperado del stream");
     });
+
+    // Búfer vacío: se espera al colchón antes de seguir sonando.
+    audio.addEventListener("waiting", () => holdForCushion(audio));
 
     // Se ha detenido la llegada de datos.
     // La detección la hace startStallWatchdog (progreso de currentTime)
