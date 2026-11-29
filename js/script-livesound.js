@@ -33,7 +33,8 @@
 /********************************
  * Configuración
  ********************************/
-const BUFFER_AHEAD_LIMIT_SECONDS = 6;
+// Tras un tirón de la red llega de golpe lo atrasado: con 6 s se reconectaba (otro corte) con el móvil bloqueado
+const BUFFER_AHEAD_LIMIT_SECONDS = 12;
 const BUFFER_CHECK_INTERVAL_MS = 10000;
 
 // La espera crece con cada intento fallido (el último valor se repite)
