@@ -2,7 +2,7 @@
   "name": "Radio Fast",
   "short_name": "Radio Fast",
 
-  "version": "262",
+  "version": "270",
 
   "start_url": "./",
   "display": "standalone",
