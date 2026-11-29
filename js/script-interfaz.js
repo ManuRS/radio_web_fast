@@ -51,10 +51,12 @@ if (news_volume) {
 // sigue ahí, avisa de que ya se puede salir. Antes de dar a play, atrás funciona con normalidad.
 //
 // En pantallas táctiles con CloseWatcher (Chrome) el navegador avisa del gesto atrás sin tocar el
-// historial: Android no anima la vista previa de la página anterior. Un vigilante nuevo por cada
-// pregunta (Chrome solo deja cancelar un par de veces el mismo) y otro propio para el modal (el del
-// <dialog> no se crea bien si se abre desde un gesto atrás). Sin CloseWatcher, o en PC (botón atrás
-// del ratón, Alt+←), se añade una entrada propia al historial al empezar a sonar.
+// historial: Android no anima la vista previa de la página anterior. Solo se escucha "close", que
+// llega siempre ("cancel" solo se puede frenar si se ha tocado la página desde el último atrás, y al
+// tercer atrás sin tocar sacaba de la página). Cada atrás abre o cierra el modal y crea otro
+// vigilante, después del modal, para que el siguiente atrás le llegue a él antes que al del <dialog>.
+// Sin CloseWatcher, o en PC (botón atrás del ratón, Alt+←), se añade una entrada propia al historial
+// al empezar a sonar.
 const exitModal = document.getElementById("exit-modal");
 
 if (exitModal && typeof exitModal.showModal === "function") {
@@ -67,40 +69,26 @@ if (exitModal && typeof exitModal.showModal === "function") {
   let conEntrada = false;      // sin CloseWatcher: la entrada propia está en el historial
   let saliendo = false;
   let vigilante = null;
-  let vigilanteModal = null;
 
   const abrirModal = () => {
     if (!exitModal.open) exitModal.showModal();
-    if (!usarVigilante || vigilanteModal) return;
-    const v = new CloseWatcher();
-    vigilanteModal = v;
-    v.addEventListener("close", () => { vigilanteModal = null; cancelar(); });
   };
 
   const cerrarModal = () => {
     if (exitModal.open) exitModal.close();
   };
 
-  exitModal.addEventListener("close", () => {
-    if (vigilanteModal) { vigilanteModal.destroy(); vigilanteModal = null; }
-  });
-
   const armarVigilante = () => {
-    if (vigilante || saliendo || !audioIniciado || exitModal.open) return;
+    if (vigilante || saliendo || !audioIniciado) return;
     const v = new CloseWatcher();
     vigilante = v;
-    // Primer gesto atrás: abrir el modal. Chrome solo deja cancelarlo si se ha tocado la página
-    // desde el último; si no, salta a "close" para que nadie quede atrapado.
-    v.addEventListener("cancel", event => {
-      if (!event.cancelable) return;
-      event.preventDefault();
-      v.destroy();
-      vigilante = null;
-      abrirModal();
-    });
     v.addEventListener("close", () => {
+      if (vigilante !== v) return;
       vigilante = null;
-      if (!saliendo) history.back();
+      if (saliendo) return;
+      if (!audioIniciado) { history.back(); return; }
+      if (exitModal.open) cerrarModal(); else abrirModal();
+      armarVigilante();
     });
   };
 
@@ -134,7 +122,7 @@ if (exitModal && typeof exitModal.showModal === "function") {
     armar();   // siempre queda una entrada propia detrás: con el modal abierto, atrás lo cierra
   });
 
-  // Escape (o atrás con el vigilante propio del <dialog>)
+  // Escape (PC) o el vigilante del propio <dialog>
   exitModal.addEventListener("cancel", event => {
     event.preventDefault();
     cancelar();
